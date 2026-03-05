@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>WebRTC Camera Viewer</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { background:#111; color:#eee; font-family:Arial,sans-serif;
+         display:flex; flex-direction:column; align-items:center;
+         justify-content:center; min-height:100vh; gap:16px; }
+  h2 { color:#4fc3f7; letter-spacing:1px; }
+  #status { font-size:13px; color:#aaa; }
+  #status span { font-weight:bold; }
+  video { width:640px; height:480px; background:#000;
+          border:2px solid #333; border-radius:6px; }
+  #log { width:640px; height:100px; background:#1a1a1a;
+         border:1px solid #333; border-radius:4px;
+         padding:8px; font-size:11px; color:#888;
+         overflow-y:auto; font-family:monospace; }
+</style>
+</head>
+<body>
+<h2>📷 WebRTC Camera Stream</h2>
+<div id="status">Status: <span id="st">Connecting...</span></div>
+<video id="video" autoplay playsinline muted></video>
+<div id="log"></div>
+
+<script>
+const video  = document.getElementById('video');
+const stEl   = document.getElementById('st');
+const logEl  = document.getElementById('log');
+
+function log(msg) {
+  const t = new Date().toLocaleTimeString();
+  logEl.innerHTML += `[${t}] ${msg}\n`;
+  logEl.scrollTop = logEl.scrollHeight;
+  console.log(msg);
+}
+
+const pc = new RTCPeerConnection({
+  iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+});
+
+/* Receive video track */
+pc.ontrack = e => {
+  log('Track received: ' + e.track.kind);
+  if (e.track.kind === 'video') {
+    video.srcObject = e.streams[0] || new MediaStream([e.track]);
+    stEl.textContent = '🟢 Streaming';
+    stEl.style.color = '#4caf50';
+  }
+};
+
+pc.oniceconnectionstatechange = () => {
+  log('ICE: ' + pc.iceConnectionState);
+  if (pc.iceConnectionState === 'connected' ||
+      pc.iceConnectionState === 'completed') {
+    stEl.textContent = '🟢 Connected';
+    stEl.style.color = '#4caf50';
+  } else if (pc.iceConnectionState === 'failed') {
+    stEl.textContent = '🔴 Failed';
+    stEl.style.color = '#f44336';
+  }
+};
+
+pc.onconnectionstatechange = () =>
+  log('Connection: ' + pc.connectionState);
+
+/* Connect to signaling server */
+const ws = new WebSocket('ws://localhost:8765');
+
+ws.onopen = () => {
+  log('Signaling connected');
+  stEl.textContent = '🟡 Waiting for offer...';
+};
+
+ws.onmessage = async e => {
+  const msg = JSON.parse(e.data);
+  log('Received: ' + msg.type);
+
+  if (msg.type === 'offer') {
+    await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
+    log('Remote description set');
+
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    log('Answer created');
+
+    /* Wait for ICE gathering */
+    await new Promise(res => {
+      if (pc.iceGatheringState === 'complete') { res(); return; }
+      pc.onicegatheringstatechange = () => {
+        if (pc.iceGatheringState === 'complete') res();
+      };
+      setTimeout(res, 3000); /* fallback timeout */
+    });
+
+    /* Use JSON.stringify — handles all escaping correctly */
+    ws.send(JSON.stringify({
+      type: 'answer',
+      sdp:  pc.localDescription.sdp
+    }));
+    log('Answer sent');
+    stEl.textContent = '🟡 Connecting...';
+  }
+};
+
+ws.onerror = e  => { log('WS error'); stEl.textContent = '🔴 WS Error'; };
+ws.onclose = () => { log('WS closed'); };
+</script>
+</body>
+</html>
